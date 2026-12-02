@@ -1,0 +1,14 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+[project]
+name = "tabforge"
+version = "0.1.0"
+requires-python = ">=3.12"
+dependencies = ["PySide6", "opencv-python-headless", "numpy", "Pillow", "PyGuitarPro", "reportlab", "rapidocr", "onnxruntime", "pymupdf", "yt-dlp", "keyring", "imageio-ffmpeg"]
+[project.scripts]
+tabforge = "tabforge.main:main"
+[tool.setuptools.packages.find]
+where = ["src"]
+[tool.pytest.ini_options]
+pythonpath = ["src"]

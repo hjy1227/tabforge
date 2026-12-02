@@ -1,0 +1,20 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>body{margin:12px;font:14px sans-serif;color:#333}#status{color:#687387}</style><p id="status">确认时值与小节后，点击“更新 alphaTab 预览”。</p><div id="score"></div>
+<div id="controls"><button id="play" disabled>播放 / 暂停</button>
+<label>速度 <select id="speed"><option>.5</option><option>.75</option><option selected>1</option><option>1.25</option><option>1.5</option></select></label>
+<label>小节 <input id="bar" type="number" min="1" value="1" style="width:4em"></label><button id="jump">定位</button>
+<select id="profile"><option value="1">五线谱 + TAB</option><option value="3">TAB</option><option value="2">五线谱</option></select>
+<label>缩放 <select id="zoom"><option>.65</option><option selected>.85</option><option>1</option><option>1.25</option></select></label></div>
+<style>.at-cursor-bar{background:#6699dd30}.at-cursor-beat{background:#3876db99;width:3px}.at-highlight *{fill:#176bc4}@media print{#controls,#status{display:none}}</style>
+<script src="../node_modules/@coderline/alphatab/dist/alphaTab.js"></script><script>
+const api=new alphaTab.AlphaTabApi(document.querySelector('#score'),{importer:{gp3To5encoding:'utf-8'},core:{fontDirectory:'../node_modules/@coderline/alphatab/dist/font/',useWorkers:false},display:{scale:0.85},player:{enablePlayer:true,enableCursor:true,enableAnimatedBeatCursor:true,soundFont:'../node_modules/@coderline/alphatab/dist/soundfont/sonivox.sf2'}});
+const get=id=>document.getElementById(id);
+get('play').onclick=()=>api.playPause();
+get('speed').onchange=()=>api.playbackSpeed=Number(get('speed').value);
+get('jump').onclick=()=>{const bar=api.score?.masterBars[Number(get('bar').value)-1];if(bar)api.tickPosition=bar.start};
+function layout(){api.settings.display.staveProfile=Number(get('profile').value);api.settings.display.scale=Number(get('zoom').value);api.updateSettings();api.render()}
+get('profile').onchange=layout;get('zoom').onchange=layout;
+api.playerReady.on(()=>get('play').disabled=false);
+api.error.on(e=>document.querySelector('#status').textContent=String(e));
+api.renderFinished.on(()=>document.querySelector('#status').textContent='alphaTab 乐谱预览');
+function loadScore(base64){api.load(Uint8Array.from(atob(base64),c=>c.charCodeAt(0)));}
+</script></html>

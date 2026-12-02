@@ -1,0 +1,15 @@
+{
+  "name": "tabforge",
+  "version": "1.0.0",
+  "description": "TabForge local alphaTab GP export bridge",
+  "scripts": {
+    "verify": "node web/export.cjs output/original.gp5 output/npm-verified.gp"
+  },
+  "keywords": [],
+  "author": "",
+  "type": "commonjs",
+  "dependencies": {
+    "@coderline/alphatab": "^1.9.0"
+  },
+  "private": true
+}
