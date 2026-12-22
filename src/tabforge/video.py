@@ -3,11 +3,26 @@ from contextlib import contextmanager
 from pathlib import Path
 import cv2
 import numpy as np
-from .model import Score
-from .recognition import recognize_frame
-from .overlap import page_ink, vertical_shift, shared_measures
+from .model import Score,Measure
+from .rests import recognize_rectangular_rests
+from .recognition import recognize_frame,systems
+from .overlap import page_ink, vertical_shift, shared_measures,horizontal_shift,shared_horizontal_measures
 from .cursor import highlight_x,crossings
 from .cache import PageCache
+from .structure import connect_system_ties,expand_visible_multirests
+from .overlap import row_overlap
+from .repeats import resolve_ending_passes
+
+
+def printed_bars(measures):
+    """An expanded multi-rest still occupies just one printed rectangle."""
+    groups=[]
+    for m in measures:
+        if (groups and m.source and groups[-1][0].source==m.source and m.beats
+                and m.beats[0].rhythm_origin=='auto_multirest'):
+            groups[-1].append(m)
+        else:groups.append([m])
+    return groups
 
 
 def is_video(path):
@@ -34,6 +49,35 @@ def frame_at(capture,index):
     return frame
 
 
+class PreviewReader:
+    """Reuse one local decoder and decode short forward seeks sequentially."""
+    def __init__(self):
+        self.path=None
+        self.stream=None
+
+    def close(self):
+        if self.stream is not None:
+            self.stream.__exit__(None,None,None)
+            self.stream=None
+            self.path=None
+
+    def read(self,path,index):
+        if self.path!=path:
+            self.close()
+            stream=open_video(path)
+            self.cap,self.fps,self.count=stream.__enter__()
+            self.path=path
+            self.stream=stream
+        current=round(self.cap.get(cv2.CAP_PROP_POS_FRAMES))
+        if 0<=index-current<=12:
+            for _ in range(index-current):
+                if not self.cap.grab():break
+            else:
+                ok,frame=self.cap.read()
+                if ok:return frame
+        return frame_at(self.cap,index)
+
+
 def region(frame,crop):
     if not crop: return frame
     x,y,w,h=crop
@@ -46,8 +90,37 @@ def fingerprint(frame):
     return cv2.resize(ink,(320,120),interpolation=cv2.INTER_AREA).astype(np.float32)
 
 
+def score_sharpness(frame):
+    """Measure original score strokes, before fingerprint downsampling.
+
+    Page comparison is intentionally coarse; tiny flags, hollow counters and
+    technique letters need the original pixels for representative selection.
+    """
+    gray=cv2.cvtColor(frame,cv2.COLOR_BGR2GRAY)
+    return float(cv2.Laplacian(gray,cv2.CV_32F).var())
+
+
+def score_crop(frame):
+    """Exclude changing movie backgrounds using actual TAB line geometry."""
+    groups,_=systems(frame)
+    if not groups: return None
+    if len(groups)>=2: return [0,0,frame.shape[1],frame.shape[0]]
+    gap=float(np.median([np.median(np.diff(g)) for g in groups]))
+    top=max(0,round(groups[0][0]-12*gap)); bottom=min(frame.shape[0],round(groups[-1][-1]+gap))
+    return [0,top,frame.shape[1],bottom-top]
+
+
+def initial_score_crop(cap,fps,count):
+    candidates=[score_crop(frame_at(cap,min(count-1,round(fps*t)))) for t in (0,1,2)]
+    candidates=[c for c in candidates if c]
+    if not candidates: return None
+    top=min(c[1] for c in candidates); bottom=max(c[1]+c[3] for c in candidates)
+    return [0,top,candidates[0][2],bottom-top]
+
+
 def stable_pages(path,crop,cancel,progress):
     with open_video(path) as (cap,fps,count):
+        crop=crop or initial_score_crop(cap,fps,count)
         previous=None
         best=None
         samples=0
@@ -63,7 +136,7 @@ def stable_pages(path,crop,cancel,progress):
                 previous=current
                 samples=0
                 strength=-1
-            sharpness=cv2.Laplacian(current,cv2.CV_32F).var()
+            sharpness=score_sharpness(roi)
             if sharpness>strength:
                 best=index,frame
                 strength=sharpness
@@ -72,51 +145,127 @@ def stable_pages(path,crop,cancel,progress):
         if samples>=2 or count<=fps/2: yield best
 
 
+def retry_whole_rests(image,rows,measures,ox,oy):
+    """Recheck small hanging rectangles lost to pixel rounding on video."""
+    previous=0
+    for row in rows:
+        center=(row[0]+row[-1])/2+oy
+        empty=[m for m in measures if not m.beats and m.source and abs(m.source[1]-center)<3]
+        if empty and np.median(np.diff(row))<=13:
+            scaled=[Measure(source=[2*v for v in m.source]) for m in empty]
+            large=cv2.resize(image[:row[-1]+1],None,fx=2,fy=2)
+            recognize_rectangular_rests(large,[2*v for v in row],scaled,2*previous,2*ox,2*oy)
+            for m,candidate in zip(empty,scaled):
+                if len(candidate.beats)!=1:continue
+                beat=candidate.beats[0]
+                if beat.denominator!=1 or not beat.rest:continue
+                beat.source=[v/2 for v in beat.source]
+                if abs(beat.source[0]-m.source[0])>m.source[2]*.25:continue
+                beat.rhythm_evidence[0].update(source=beat.source.copy(),scale=2)
+                m.beats.append(beat)
+        previous=row[-1]
+
+
+def page_systems(image,strings):
+    groups,_=systems(image,strings)
+    if len(groups)<2:return None
+    height=np.median([g[-1]-g[0] for g in groups])
+    for row in systems(image[:,:image.shape[1]//3],strings)[0]:
+        if all(abs(g[0]-row[0])>height for g in groups):groups.append(row)
+    return sorted((g for g in groups if abs(g[-1]-g[0]-height)<height*.2),key=lambda g:g[0])
+
+
 def recognize_video(path,crop=None,cancel=lambda:False,progress=lambda value:None,strings=4,track_cursor=False):
     from rapidocr import RapidOCR
     engine=RapidOCR()
+    if not crop:
+        with open_video(path) as (cap,fps,count): crop=initial_score_crop(cap,fps,count)
     score=Score(title=Path(path).stem,source=str(Path(path).resolve()),crop=crop or [])
     last_ink=None
     last_positions=[]
     last_measures=[]
+    opening=None
+    with open_video(path) as (_,fps,count): tail=count-fps
+    output=[]
     cache=PageCache(path,crop,strings)
     for index,frame in stable_pages(path,crop,cancel,lambda n:progress(round(n*.75)) if track_cursor else progress(n)):
         score.pages.append(index)
         try:
             page=cache.load(index)
             if page is None:
-                page=recognize_frame(frame,path,crop,cancel,engine=engine,strings=strings)
+                page=recognize_frame(frame,path,crop,cancel,engine=engine,strings=strings,
+                                     _groups=page_systems(region(frame,crop),strings))
                 cache.save(index,page)
         except ValueError as error:
             last_ink=None
             score.issues.append(dict(message=f'第 {index+1} 帧：{error}',frame=index))
             continue
+        # A jittered TAB line can bias the median spacing. Retry empty bars
+        # with the outer lines, still requiring caps and high-confidence OCR.
+        if any(not m.beats for m in page.measures):
+            image=region(frame,crop)
+            rows=systems(image,strings)[0]
+            x,y=(crop or [0,0])[:2]
+            if len(rows)==1:
+                row=rows[0]
+                lines=np.linspace(row[0],row[-1],strings)
+                page.measures=expand_visible_multirests(image,lines,page.measures,engine,x,y,cancel)
+            retry_whole_rests(image,rows,page.measures,x,y)
         score.tuning=page.tuning
         for measure in page.measures: measure.frame=index
+        groups=printed_bars(page.measures)
+        visible=[g[0] for g in groups]
         ink=page_ink(region(frame,crop))
+        top=crop[1] if crop else 0
+        if opening is None and len({m.source[1] for m in visible if m.source})>=3:
+            opening=ink,visible
+        elif opening and index>=tail and len(score.pages)>3 and len(output)>2*len(opening[1]):
+            if len(row_overlap(opening[0],ink,opening[1],visible,top))==len(opening[1]):
+                score.pages.pop()
+                continue
         shift=vertical_shift(last_ink,ink) if last_ink is not None else None
-        matches={} if shift is None else shared_measures(last_measures,page.measures,shift)
+        matches={} if shift is None else shared_measures(last_measures,visible,shift)
+        if last_ink is not None:
+            matches=row_overlap(last_ink,ink,last_measures,visible,top) or matches
+        horizontal=horizontal_shift(last_ink,ink) if last_ink is not None and shift is None and not matches else None
+        if horizontal is not None:
+            left=crop[0] if crop else 0
+            matches=shared_horizontal_measures(last_measures,visible,horizontal,left,left+ink.shape[1])
         # Only join a continuous suffix to a continuous prefix. Missing
         # measures in either OCR result make the reading order ambiguous.
         length=len(matches)
         if any(matches.get(i)!=len(last_measures)-length+i for i in range(length)):
             matches={}
-        if shift is not None and not matches:
+        if (shift is not None or horizontal is not None) and not matches:
             score.issues.append(dict(message='相邻谱页有重叠，小节边界未完整对齐，请核对换页处',frame=index))
         positions=[]
-        for i,measure in enumerate(page.measures):
+        stationary=horizontal==0 and len(matches)==len(visible)
+        for i,measure in enumerate(visible):
             if i in matches:
                 pos=last_positions[matches[i]]
-                if not score.measures[pos].beats and measure.beats:
-                    score.measures[pos]=measure
+                old=output[pos][0]
+                if len(groups[i])>len(output[pos]) or (len(groups[i])==len(output[pos]) and measure.beats and
+                        (not old.beats or horizontal is not None and measure.source[2]>old.source[2]+8)):
+                    output[pos]=groups[i]
             else:
-                pos=len(score.measures)
-                score.measures.append(measure)
+                pos=len(output)
+                output.append(groups[i])
             positions.append(pos)
-        last_ink,last_positions,last_measures=ink,positions,page.measures
+        last_ink,last_positions,last_measures=ink,positions,visible
+        if stationary and all(output[pos][0].frame!=index for pos in positions): score.pages.pop()
         for issue in page.issues:
             if isinstance(issue,dict): score.issues.append(dict(issue,frame=index))
             elif issue not in score.issues: score.issues.append(issue)
+    score.measures=[m for group in output for m in group]
+    connect_system_ties(score.measures)
+    resolve_ending_passes(score.measures)
+    # Discard review boxes from clipped copies that were superseded.
+    def retained(issue):
+        if not isinstance(issue,dict) or not issue.get('source'):return True
+        x,y=issue['source'][:2]
+        return any(m.frame==issue.get('frame') and abs(x-m.source[0])<=m.source[2]/2+2
+                   and abs(y-m.source[1])<=m.source[3]*3 for m in score.measures if m.source)
+    score.issues=[p for p in score.issues if retained(p)]
     if not score.pages: raise ValueError('没有检测到稳定谱页，请框选固定谱面区域后重试。')
     if not score.measures:
         score.issues.append('未识别出四弦音符。可导出原始视频谱页 PDF，或调整框选后重试。')

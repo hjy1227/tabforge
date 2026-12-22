@@ -29,8 +29,11 @@ for entry in (base/'Lib').iterdir():
     if entry.is_dir(): tree(entry,lib/entry.name)
     elif entry.is_file(): shutil.copy2(entry,lib)
 tree(root/'.venv/Lib/site-packages',lib/'site-packages')
-for folder in ('src','web','docs','node_modules/@coderline/alphatab'):
+for folder in ('src','web','node_modules/@coderline/alphatab'):
     tree(root/folder,dest/folder)
+(dest/'docs').mkdir(exist_ok=True)
+for name in ('architecture.md','technique_notation.md','third-party.md'):
+    shutil.copy2(root/'docs'/name,dest/'docs'/name)
 tools=dest/'tools'
 tools.mkdir(exist_ok=True)
 node=Path(shutil.which('node'))
@@ -39,7 +42,6 @@ for license in node.parent.glob('LICENSE*'): shutil.copy2(license,tools)
 shutil.copy2(root/'packaging/boot.py',dest)
 shutil.copy2(root/'docs/third-party.md',dest)
 shutil.copy2(root/'README.md',dest/'README.md')
-shutil.copy2(root/'AGENTS.md',dest/'AGENTS.md')
 csc=Path(os.environ['WINDIR'])/'Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 subprocess.run([str(csc),'/nologo','/target:winexe','/reference:System.Windows.Forms.dll',
                 '/out:'+str(dest/'TabForge.exe'),str(root/'packaging/Launcher.cs')],check=True)

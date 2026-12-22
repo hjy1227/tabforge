@@ -4,6 +4,8 @@ import cv2
 from .model import Score
 from .recognition import recognize_frame
 from .cache import PageCache
+from .structure import connect_system_ties
+from .repeats import resolve_ending_passes
 
 
 def page_scale(page):
@@ -60,7 +62,13 @@ def recognize_pdf_page(doc,index,path,crop,cancel,engine,strings):
         result.tuning=row.tuning
         for measure in row.measures:
             measure.source=mapped(measure.source)
+            for evidence in measure.structure_evidence:
+                if evidence.get('source'):evidence['source']=mapped(evidence['source'])
             for beat in measure.beats:
+                beat.source=mapped(beat.source)
+                for evidence in beat.rhythm_evidence:
+                    if evidence.get('source'): evidence['source']=mapped(evidence['source'])
+                    if evidence.get('target'): evidence['target']=mapped(evidence['target'])
                 for note in beat.notes: note.source=mapped(note.source)
         result.measures.extend(row.measures)
         for issue in row.issues:
@@ -76,6 +84,8 @@ def recognize_pdf_page(doc,index,path,crop,cancel,engine,strings):
         return sum(n.fret is not None for m in score.measures for b in m.beats for n in b.notes)
     if whole is not None and valid_notes(whole)>valid_notes(result):
         result=whole
+    connect_system_ties(result.measures)
+    resolve_ending_passes(result.measures)
     return result
 
 
@@ -103,4 +113,6 @@ def recognize_pdf(path,crop=None,cancel=lambda:False,progress=lambda n:None,stri
                     if isinstance(issue,dict): score.issues.append(dict(issue,frame=index))
                     elif issue not in score.issues: score.issues.append(issue)
             progress(round(100*(index+1)/len(doc)))
+    connect_system_ties(score.measures)
+    resolve_ending_passes(score.measures)
     return score

@@ -8,7 +8,15 @@ samples/
 *.spec
 build/
 dist/
-docs/
+docs/*
+!docs/architecture.md
+!docs/technique_notation.md
+!docs/third-party.md
+tests/
+AGENTS.md
+*.gp
+*.gp5
+*.tabforge.json
 
 # Environment variables and secrets
 .env

@@ -1,20 +1,65 @@
-<!doctype html><html lang="zh-CN"><meta charset="utf-8"><style>body{margin:12px;font:14px sans-serif;color:#333}#status{color:#687387}</style><p id="status">确认时值与小节后，点击“更新 alphaTab 预览”。</p><div id="score"></div>
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><link rel="stylesheet" href="workbench.css"><p id="status">导入图片、PDF 或视频，开始识别你的贝斯乐谱。</p><div id="score"></div><div id="review"></div>
 <div id="controls"><button id="play" disabled>播放 / 暂停</button>
 <label>速度 <select id="speed"><option>.5</option><option>.75</option><option selected>1</option><option>1.25</option><option>1.5</option></select></label>
 <label>小节 <input id="bar" type="number" min="1" value="1" style="width:4em"></label><button id="jump">定位</button>
 <select id="profile"><option value="1">五线谱 + TAB</option><option value="3">TAB</option><option value="2">五线谱</option></select>
-<label>缩放 <select id="zoom"><option>.65</option><option selected>.85</option><option>1</option><option>1.25</option></select></label></div>
-<style>.at-cursor-bar{background:#6699dd30}.at-cursor-beat{background:#3876db99;width:3px}.at-highlight *{fill:#176bc4}@media print{#controls,#status{display:none}}</style>
-<script src="../node_modules/@coderline/alphatab/dist/alphaTab.js"></script><script>
-const api=new alphaTab.AlphaTabApi(document.querySelector('#score'),{importer:{gp3To5encoding:'utf-8'},core:{fontDirectory:'../node_modules/@coderline/alphatab/dist/font/',useWorkers:false},display:{scale:0.85},player:{enablePlayer:true,enableCursor:true,enableAnimatedBeatCursor:true,soundFont:'../node_modules/@coderline/alphatab/dist/soundfont/sonivox.sf2'}});
+<label>缩放 <select id="zoom"><option>.65</option><option selected>.96</option><option>1</option><option>1.25</option></select></label></div>
+<style>.at-cursor-bar{background:#6699dd30}.at-cursor-beat{background:#3876db99;width:3px}body.is-playing .at-highlight *{fill:#176bc4}body:not(.is-playing) .at-cursor-bar,body:not(.is-playing) .at-cursor-beat{display:none!important}@media print{#controls,#status{display:none}}</style>
+<script src="review-score.js"></script><script src="qrc:///qtwebchannel/qwebchannel.js"></script><script src="../node_modules/@coderline/alphatab/dist/alphaTab.js"></script><script>
+const api=new alphaTab.AlphaTabApi(document.querySelector('#score'),{importer:{gp3To5encoding:'utf-8'},core:{fontDirectory:'../node_modules/@coderline/alphatab/dist/font/',useWorkers:false,includeNoteBounds:true},display:{scale:0.96,barsPerRow:4},player:{enablePlayer:true,scrollMode:0,enableUserInteraction:true,enableCursor:true,enableAnimatedBeatCursor:true,soundFont:'../node_modules/@coderline/alphatab/dist/soundfont/sonivox.sf2'}});
+api.settings.notation.elements.set(alphaTab.NotationElement.EffectDynamics,false);api.updateSettings();
 const get=id=>document.getElementById(id);
-get('play').onclick=()=>api.playPause();
+function setPlaybackCursor(playing){document.body.classList.toggle('is-playing',playing);}
+function pauseForEditing(){setPlaybackCursor(false);if(api.playerState===alphaTab.synth.PlayerState.Playing)api.pause();}
+api.playerStateChanged.on(args=>setPlaybackCursor(args.state===alphaTab.synth.PlayerState.Playing));
+
+get('play').onclick=()=>{if(!reviewMode){api.settings.player.scrollMode=alphaTab.ScrollMode.Continuous;api.playPause()}};
 get('speed').onchange=()=>api.playbackSpeed=Number(get('speed').value);
 get('jump').onclick=()=>{const bar=api.score?.masterBars[Number(get('bar').value)-1];if(bar)api.tickPosition=bar.start};
-function layout(){api.settings.display.staveProfile=Number(get('profile').value);api.settings.display.scale=Number(get('zoom').value);api.updateSettings();api.render()}
+window.previewState='idle';
+let pendingZoomTick=null,viewportToRestore=null,lastRenderedSource=null;
+function rememberView(source){
+ pauseForEditing();
+ api.settings.player.scrollMode=alphaTab.ScrollMode.Off;
+ if(lastRenderedSource===source){if(!viewportToRestore)viewportToRestore={x:window.scrollX,y:window.scrollY};}
+ else viewportToRestore=null;
+ lastRenderedSource=source;
+}
+function restoreView(){
+ if(!viewportToRestore)return;
+ const p=viewportToRestore;viewportToRestore=null;
+ window.scrollTo(p.x,p.y);requestAnimationFrame(()=>window.scrollTo(p.x,p.y));
+}
+
+function layout(){if(!editModel?.measures.length)return;pendingZoomTick=api.tickPosition;window.previewState='rendering';api.settings.display.staveProfile=Number(get('profile').value);api.settings.display.scale=Number(get('zoom').value);api.updateSettings();api.render()}
+document.addEventListener('wheel',e=>{if(!e.ctrlKey)return;e.preventDefault();const current=api.settings.display.scale;const next=Math.max(.35,Math.min(3,current*(e.deltaY<0?1.1:1/1.1)));let option=[...get('zoom').options].find(o=>Number(o.value)===next);if(!option){option=new Option(next.toFixed(2),String(next));get('zoom').add(option)}get('zoom').value=String(next);layout()},{passive:false});
 get('profile').onchange=layout;get('zoom').onchange=layout;
-api.playerReady.on(()=>get('play').disabled=false);
-api.error.on(e=>document.querySelector('#status').textContent=String(e));
-api.renderFinished.on(()=>document.querySelector('#status').textContent='alphaTab 乐谱预览');
-function loadScore(base64){api.load(Uint8Array.from(atob(base64),c=>c.charCodeAt(0)));}
+api.playerReady.on(()=>get('play').disabled=reviewMode);
+api.error.on(e=>{window.previewState='error:'+String(e);document.querySelector('#status').textContent=String(e)});
+api.renderFinished.on(()=>{
+ if(pendingZoomTick!==null){
+  if(api.tickPosition!==pendingZoomTick && api.playerState!==alphaTab.synth.PlayerState.Playing)api.tickPosition=pendingZoomTick;
+  pendingZoomTick=null;
+ }
+ restoreView();window.previewState='ready';document.querySelector('#status').textContent=reviewMode?'红色音符待核对，红点表示小节问题。按 F8 查看详情。':''
+});
+function loadScore(base64){rememberView(editModel?.source);reviewMode=false;get('review').replaceChildren();get('controls').style.display='';window.previewState='loading';document.querySelector('#status').textContent='正在排版乐谱…';document.querySelector('#score').style.display='';api.load(Uint8Array.from(atob(base64),c=>c.charCodeAt(0)));}
+function hideScore(){document.querySelector('#score').style.display='none';document.querySelector('#status').textContent='请先处理红色待确认问题，通过校验后自动生成预览。'}
 </script></html>
+
+<script>
+let reviewBridge=null;
+if(typeof qt!=='undefined' && typeof QWebChannel!=='undefined')new QWebChannel(qt.webChannelTransport,c=>reviewBridge=c.objects.reviewBridge);
+let editModel=null,reviewMode=false;
+function setEditModel(score){clearTimeout(reviewRenderTimer);editModel=score;if(typeof scoreCursor!=='undefined'&&scoreCursor&&!score.measures[scoreCursor.mi]){scoreCursor=null;cursorBox.style.display='none';}}
+let reviewRenderTimer=null;
+function showReview(data){editModel=data.score;clearTimeout(reviewRenderTimer);reviewRenderTimer=setTimeout(()=>renderReview(data),150);}
+function renderReview(data){
+ rememberView(data.score.source);reviewMode=true;editModel=data.score;api.stop();if(!data.score.measures.length){window.clearEntryCursor?.();get('score').style.display='none';get('controls').style.display='none';get('status').textContent='导入并识别乐谱，或点击“追加小节”开始写谱。';window.previewState='idle';return;}get('review').replaceChildren();get('score').style.display='';get('controls').style.display='';get('play').disabled=true;
+ window.previewState='rendering';
+ const score=buildReviewScore(data,alphaTab);
+ api.settings.display.staveProfile=1;get('profile').value='1';api.updateSettings();api.renderScore(score);
+}
+</script>
+
+<script src="score-editor.js"></script>

@@ -9,6 +9,7 @@ import numpy as np
 
 
 def fetch_video(url,directory,cancel,progress):
+    if cancel():raise InterruptedError('已取消')
     from yt_dlp import YoutubeDL
     u=urlparse(url)
     hosts=('youtube.com','youtu.be','bilibili.com','b23.tv')
@@ -22,11 +23,16 @@ def fetch_video(url,directory,cancel,progress):
     opts=dict(noplaylist=True,quiet=True,no_warnings=True,restrictfilenames=True,
               format='best[ext=mp4]/best',outtmpl=str(output),progress_hooks=[hook],
               socket_timeout=15,retries=1)
-    with YoutubeDL(opts) as client:
-        info=client.extract_info(url,download=True)
-        path=client.prepare_filename(info)
-    if not Path(path).is_file(): raise ValueError('下载失败，请导入已获授权的本地视频')
-    return path
+    from tempfile import TemporaryDirectory
+    with TemporaryDirectory(dir=directory) as stage:
+        opts['outtmpl']=str(Path(stage)/output.name)
+        with YoutubeDL(opts) as client:
+            info=client.extract_info(url,download=True)
+            path=Path(client.prepare_filename(info)).resolve()
+        if cancel():raise InterruptedError('已取消')
+        if path.parent!=Path(stage).resolve() or not path.is_file():
+            raise ValueError('下载失败，请导入已获授权的本地视频')
+        return str(path.rename(Path(directory)/path.name))
 
 
 def audio_tempo(path,cancel,progress):
@@ -54,13 +60,17 @@ def audio_tempo(path,cancel,progress):
     return round(3000/lag)
 
 
-def api_request(base,key,model,png=None):
-    import requests
+def validate_endpoint(base):
     u=urlparse(base)
     if u.username or u.password or u.query or u.fragment or not u.hostname:
         raise ValueError('API 地址无效')
     if u.scheme!='https' and not (u.scheme=='http' and u.hostname in ('localhost','127.0.0.1','::1')):
         raise ValueError('远程 API 需要 HTTPS')
+
+
+def api_request(base,key,model,png=None):
+    import requests
+    validate_endpoint(base)
     headers={'Authorization':'Bearer '+key}
     if png is None:
         response=requests.get(base.rstrip('/')+'/models',headers=headers,timeout=15,allow_redirects=False)
