@@ -8,7 +8,7 @@ TabForge 是一款 Windows 贝斯识谱与编辑工具。导入带有 TAB 的截
 
 **从 GitHub 下载的源码**　先按[开发环境](#开发环境)安装依赖，再运行 `start.ps1`。识别自己的乐谱无需下载样本。
 
-**使用便携版**　双击便携目录里的 `TabForge.exe`。请保留整个目录，程序需要其中的运行时、识别模型和乐谱资源。
+**v0.1.0 实验版**　发布包只提供源码和依赖清单。请先解压到独立目录，再安装依赖。
 
 1. **导入乐谱**　点击「导入乐谱」或把文件拖进窗口。使用「打开」可继续编辑已保存的 JSON 项目。
 2. **选择识别范围**　在「乐曲设置与核对」中确认弦数。通常可直接识别。若画面含大量背景，点击「框选区域」，保留整行 TAB 和上方五线谱。五弦谱需要先框选 TAB 区域。
@@ -80,13 +80,11 @@ npm ci
 .\start.ps1
 ```
 
-以后直接运行 `.\start.ps1`。若需生成 Windows 便携版，请确保系统提供 .NET Framework 4 的 C# 编译器，并在构建前退出目标目录中运行的 TabForge。默认生成 `dist/TabForge/TabForge.exe`，也可用 `--destination dist/新目录名` 指定独立目录。
-
-```powershell
-.\.venv\Scripts\python.exe scripts/package_windows.py
-```
+以后直接运行 `.\start.ps1`。也可在项目根目录设置 `$env:PYTHONPATH = 'src'` 后运行 `.\.venv\Scripts\python.exe -m tabforge.main`。
 
 ### 目录索引
+
+[查看项目目录树与源码导航](PROJECT_TREE.md)
 
 | 目录 | 内容 |
 | --- | --- |

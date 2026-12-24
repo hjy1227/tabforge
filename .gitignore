@@ -8,6 +8,7 @@ samples/
 *.spec
 build/
 dist/
+release/
 docs/*
 !docs/architecture.md
 !docs/technique_notation.md
